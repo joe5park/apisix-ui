@@ -1,0 +1,402 @@
+"use client";
+import { memo, useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useRoutes, useCreateRoute, useUpdateRoute } from "@/hooks/use-routes";
+import { useServices } from "@/hooks/use-services";
+import { useProtos } from "@/hooks/use-protos";
+import { useProtoMethods } from "@/hooks/use-proto-methods";
+import { Autocomplete } from "@/components/ui/autocomplete";
+import { CopyIcon, SaveIcon } from "lucide-react";
+import { RouteItem, RouteValue } from "@/hooks/use-routes";
+import { cn } from "@/lib/utils";
+
+type TableRecord = RouteValue & {
+   __target?: string, 
+   __state?: "new" | "dirty"
+  };
+
+type TableRecordItem = { key: string; value: TableRecord };
+
+// Component for Target field with protobuf autocomplete
+const ProtoTargetAutocomplete = memo(function ProtoTargetAutocomplete({
+  value,
+  currentRoute,
+  onValueChange
+}: {
+  value: string;
+  currentRoute: RouteValue | undefined;
+  onValueChange: (value: string) => void;
+}) {
+  const selectedProtoId = ((currentRoute?.plugins as Record<string, unknown> | undefined)?.["grpc-transcode"] as
+    | { proto_id?: string }
+    | undefined)?.proto_id;
+
+  const { data: protoMethods } = useProtoMethods(selectedProtoId);
+  const suggestions = useMemo(() =>
+    protoMethods?.map(m => m.fullName) ?? [],
+    [protoMethods]
+  );
+
+  return (
+    <Autocomplete
+      variant="table"
+      value={value}
+      onValueChange={onValueChange}
+      options={suggestions}
+      placeholder="package.Service/Method"
+    />
+  );
+});
+
+const RouteRow = ({ data, onDuplicate }:
+  { data: TableRecord, onDuplicate: (data: TableRecord) => void }
+) => {
+  const [v, setV] = useState<TableRecord>(data)
+
+  const setVField = (field: string, value: any) => {
+    setV(oldV => ({ ...oldV, [field]: value }))
+  }
+
+  const protosQuery = useProtos();
+  const servicesQuery = useServices();
+
+  function formatTarget(value: RouteValue): string {
+    const grpc = (value.plugins as Record<string, unknown> | undefined)?.["grpc-transcode"] as
+      | { service?: string; method?: string }
+      | undefined;
+    const service = grpc?.service ?? "";
+    const method = grpc?.method ?? "";
+    if (!service && !method) return "";
+    if (!service) return method;
+    if (!method) return service;
+    return `${service}/${method}`;
+  }
+
+  return (
+    <TableRow className={cn(
+      v.__state === "new" ? "bg-green-50" : "",
+      v.__state === "dirty" ? "bg-yellow-50" : ""
+    )}>
+      <TableCell className="px-1">
+        <div className="flex gap-1 justify-center">
+          <Button size="sm" onClick={() => null}>
+            <SaveIcon />
+          </Button>
+          <Button size="sm" onClick={() => onDuplicate(data)} variant="outline" title="Duplicate">
+            <CopyIcon />
+          </Button>
+        </div>
+      </TableCell>
+      <TableCell className="px-1">
+        <Input
+          variant="table"
+          value={v.name ?? ""}
+          placeholder="name"
+          onChange={(e) => setVField("name", e.target.value)}
+        />
+      </TableCell>
+      <TableCell className="px-1">
+        <Input
+          variant="table"
+          value={v.uri ?? ""}
+          placeholder="/path or leave blank if using uris[]"
+          onChange={(e) => setVField("uri", e.target.value)}
+        />
+      </TableCell>
+      <TableCell className="px-1 w-24">
+        <Input
+          variant="table"
+          value={(v.methods ?? []).join(",")}
+          placeholder="GET,POST"
+          onChange={(e) =>
+            setVField("methods", e.target.value
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+            )
+          }
+        />
+      </TableCell>
+      <TableCell className="px-1">
+        <Select
+          value={
+            ((v.plugins as Record<string, unknown> | undefined)?.["grpc-transcode"] as
+              | { proto_id?: string }
+              | undefined)?.proto_id ?? ""
+          }
+          onValueChange={(value) => {
+            const current = ((v.plugins as Record<string, unknown> | undefined)?.["grpc-transcode"] as
+              | Record<string, unknown>
+              | undefined) ?? {};
+            setVField("plugins", {
+              ...(v.plugins ?? {}),
+              ["grpc-transcode"]: { ...current, proto_id: value || undefined },
+            });
+          }}
+        >
+          <SelectTrigger variant="table" className="w-full">
+            <SelectValue placeholder="Select proto" />
+          </SelectTrigger>
+          <SelectContent>
+            {(protosQuery.data?.list ?? []).map((p) => (
+              <SelectItem key={p.key} value={p.value.id ?? p.key}>
+                {p.value.desc ?? p.value.id ?? p.key}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </TableCell>
+      <TableCell className="px-1">
+        <Select
+          value={v.service_id ?? ""}
+          onValueChange={(value) => setVField("service_id", value || undefined)}
+        >
+          <SelectTrigger variant="table" className="w-full">
+            <SelectValue placeholder="Select service" />
+          </SelectTrigger>
+          <SelectContent>
+            {(servicesQuery.data?.list ?? []).map((s) => (
+              <SelectItem key={s.key} value={s.value.id ?? s.key}>
+                {s.value.name ?? s.value.id ?? s.key}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </TableCell>
+      <TableCell className="px-1">
+        <ProtoTargetAutocomplete
+          currentRoute={v}
+          value={(v.__target as string | undefined) ?? formatTarget(v)}
+          onValueChange={(value) => {
+            setVField("__target", value);
+          }}
+        />
+      </TableCell>
+    </TableRow>
+  );
+}
+
+const SearchInput = ({ value, onChange }: { value: string; onChange: (value: string) => void }) => {
+  const [search, setSearch] = useState(value);
+
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      onChange(search);
+    }, 400);
+    return () => {
+      clearTimeout(handler);
+    };
+  }, [search]);
+
+  return (
+    <Input
+      placeholder="Search by name or URI..."
+      value={search}
+      onChange={(e) => setSearch(e.target.value)}
+      className="w-md"
+    />
+  );
+}
+
+export default function RoutesPage() {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [drafts, setDrafts] = useState<Record<string, TableRecord>>({});
+  const [rows, setRows] = useState<TableRecordItem[]>([]);
+
+  const { data, isLoading, error } = useRoutes(search, page, pageSize);
+
+  const createRouteMutation = useCreateRoute();
+  const updateRouteMutation = useUpdateRoute();
+
+  useEffect(() => {
+    if (data?.list) {
+      setRows(data.list);
+    }
+  }, [data]);
+
+  async function saveRow(id: string) {
+    const original = rows.find((r) => (r.value.id ?? r.key) === id)?.value ?? {};
+    const draft = drafts[id] ?? {};
+
+    // Merge grpc-transcode target string into plugins
+    let mergedPlugins: Record<string, unknown> | undefined = original.plugins as Record<string, unknown> | undefined;
+    const draftTarget = draft.__target;
+    if (draftTarget !== undefined) {
+      const current = (original.plugins as Record<string, unknown> | undefined)?.["grpc-transcode"] as Record<string, unknown> | undefined;
+      const { service, method } = parseTarget(draftTarget);
+      mergedPlugins = {
+        ...(original.plugins as Record<string, unknown> | undefined),
+        ["grpc-transcode"]: {
+          ...(current ?? {}),
+          ...(service ? { service } : {}),
+          ...(method ? { method } : {}),
+        },
+      };
+    }
+
+    const { __target, ...restDraft } = draft;
+    const payload: RouteValue = {
+      ...original,
+      ...restDraft,
+      ...(mergedPlugins ? { plugins: mergedPlugins } : {}),
+    };
+
+    updateRouteMutation.mutate({ id, payload });
+    setDrafts((d) => {
+      const copy = { ...d };
+      delete copy[id];
+      return copy;
+    });
+  }
+
+  function createRow() {
+    setRows([
+      { key: crypto.randomUUID(), value: { name: "", uri: "", methods: ["GET"], status: 1, __state: "new" } },
+      ...rows
+    ]);
+  }
+
+  function handleDuplicate(data: TableRecord) {
+    const dataIndex = rows.findIndex(r => (r.value.id ?? r.key) === (data.id ?? ""));
+    if (dataIndex === -1) {
+      setRows([
+        { 
+          key: crypto.randomUUID(), 
+          value: { 
+            ...data, 
+            id: undefined, 
+            name: data.name ? `Copy of ${data.name}` : "", 
+            __state: "new" 
+          } 
+        },
+        ...rows
+      ]);
+      return;
+    }
+    const newRows = [...rows];
+    newRows.splice(dataIndex + 1, 0, { 
+      key: crypto.randomUUID(), 
+      value: { 
+        ...data, 
+        id: undefined, 
+        name: data.name ? `Copy of ${data.name}` : "", 
+        __state: "new" 
+      } 
+    });
+    setRows(newRows);
+  }
+
+  function parseTarget(input: string): { service?: string; method?: string } {
+    const trimmed = input.trim();
+    if (!trimmed) return {};
+    const parts = trimmed.split("/");
+    if (parts.length === 1) {
+      // Heuristic: dot implies package.service, otherwise assume method only
+      if (parts[0].includes(".")) return { service: parts[0] };
+      return { method: parts[0] };
+    }
+    const service = parts.slice(0, -1).join("/");
+    const method = parts[parts.length - 1];
+    return { service, method };
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="px-4 pt-4 space-y-2">
+        <div className="flex items-center justify-between">
+          <h1 className="text-2xl font-semibold">Routes</h1>
+          <Button onClick={createRow}>Add Route</Button>
+        </div>
+
+        <div className="flex justify-between items-center">
+          {/* Search and pagination controls */}
+          <div className="flex items-center gap-4">
+            <SearchInput value={search} onChange={(value) => {
+              setSearch(value);
+              setPage(1); // Reset to first page when searching
+            }} />
+            <Select
+              value={pageSize.toString()}
+              onValueChange={(value) => {
+                setPageSize(parseInt(value));
+                setPage(1); // Reset to first page when changing page size
+              }}
+            >
+              <SelectTrigger className="w-20">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="10">10</SelectItem>
+                <SelectItem value="20">20</SelectItem>
+                <SelectItem value="50">50</SelectItem>
+                <SelectItem value="100">100</SelectItem>
+              </SelectContent>
+            </Select>
+            <span className="text-sm text-neutral-500">
+              {data ? `${data.total} total` : ""}
+            </span>
+          </div>
+
+          {/* Pagination controls */}
+          {data && data.totalPages > 1 && (
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPage(p => Math.max(1, p - 1))}
+                  disabled={page === 1}
+                >
+                  Previous
+                </Button>
+                <span className="text-sm">
+                  Page {page} of {data.totalPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPage(p => Math.min(data.totalPages, p + 1))}
+                  disabled={page === data.totalPages}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {isLoading && <div className="text-sm text-neutral-500">Loading…</div>}
+      {error && <div className="text-sm text-red-600">{error instanceof Error ? error.message : "Unknown error"}</div>}
+      {!data ? null : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-[1%]">Actions</TableHead>
+              <TableHead>Name</TableHead>
+              <TableHead>URI</TableHead>
+              <TableHead>Methods</TableHead>
+              <TableHead>Protobuf</TableHead>
+              <TableHead>Service</TableHead>
+              <TableHead>Target</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => {
+              const id = r.value.id ?? r.key;
+              const v = r.value;
+              return (
+                <RouteRow key={id} data={v} onDuplicate={handleDuplicate} />
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
+    </div>
+  );
+}
